@@ -1,28 +1,61 @@
 # VulnScan
 
-PySide6 GUI *Automated Vulnerability Scanner for Service Detection
-and CVE Analysis with Suggested Mitigation*. Runs on Windows and Linux and packages
-into a single executable with PyInstaller.
+**Automated Vulnerability Scanner for Service Detection and CVE Analysis with Suggested
+Mitigation.** A security check-up for small businesses: point it at a website or a device,
+answer a few plain-language questions about your business, and get an A-F report card, a
+tick-box action plan, and the business case for fixing each problem. No private or
+financial details are needed; students can use Learning mode, which skips business questions.
+
+PySide6 desktop app for Windows and Linux, packaged as a single executable with PyInstaller.
+
+## What it does
+1. **Finds what's exposed:** Nmap service/version detection on devices; read-only web
+   checks on websites (HTTPS/TLS, security headers, cookies, CORS, open folders, exposed
+   files, monitoring pages, API docs, error stack traces).
+2. **Looks up known flaws:** NVD CVE database (CPE match first, keyword fallback), with
+   CISA *Known Exploited Vulnerabilities* status.
+3. **Rates each risk for this business:** **OWASP Risk Rating Methodology** (likelihood x
+   impact), using the CVSS vector, exploit status and the owner's answers (internet
+   exposure, customers, personal data/PDPA, business harm, monitoring).
+4. **Explains it in plain English:** Gemini writes a plain title, what it means, why it
+   matters, steps, effort and who should do it. Answers are validated (including a check
+   for invented version numbers) and fall back to built-in guidance.
+5. **Makes the business case in percentages:** yearly risk before/after fixing, hours to
+   fix, risk removed per hour of work, and time saved versus a manual assessment. Ringgit
+   and **ROSI** (ENISA method) only if the owner enters a rough incident cost. Learning
+   mode (students, labs) shows technical risk only.
+6. **Organises the fix:** action plan by urgency, tagged with **NIST CSF 2.0** and **OWASP
+   Top 10:2025**, with "Done" tick boxes saved in the history.
 
 ## Project layout
 ```
-run_vulnscan.py          entry point
-vulnscan.spec            PyInstaller build spec
-requirements.txt
+run_vulnscan.py            entry point
+vulnscan.spec              PyInstaller build spec
 vulnscan/
-  config.yaml            scan profiles, NVD/Gemini settings, limits (NFR-11)
-  config.py              config loading, Nmap path resolution, admin check (NFR-08)
-  validation.py          target validation, asset context cleaning (FR-13)
-  pipeline.py            backends, scoring, confidence, coverage (FR-07..FR-20)
+  config.yaml              check types, NVD/Gemini/web settings, business assumptions (NFR-11)
+  validation.py            web address / IP parsing, plain-language questions (FR-01, FR-13)
+  risk.py                  OWASP Risk Rating, NIST CSF mapping, A-F grade, business case
+  explain.py               glossary, plain-language fallback text, readability measures
+  pipeline.py              runs a check, normalises and scores results (FR-07..FR-20)
+  samples.py               high / medium / low sample scenarios
+  reports.py               owner-friendly PDF (ReportLab) and HTML report, JSON (FR-19)
+  storage.py               local SQLite history
   engine/
-    nmap_scanner.py      runs Nmap with live progress + cancel, parses XML (FR-01..04)
-    nvd_client.py        CPE-first NVD matching, pacing, retries, cache (FR-05..12)
-    mitigation.py        Gemini 2.5 Flash advice with JSON validation + fallback (FR-17)
-    runner.py            orchestrates scan -> NVD -> risk -> mitigation
-  storage.py             local SQLite scan history
-  reports.py             PDF (ReportLab), HTML, JSON export (FR-19)
-  gui/                   PySide6 screens: new scan, live progress, results, history
-tests/test_core.py       offline unit tests (NFR-12)
+    nmap_scanner.py        Nmap with live progress + cancel, XML parsing (FR-01..04)
+    nvd_client.py          CPE-first NVD lookups, KEV flag, pacing, retries, cache (FR-05..12)
+    web_checks.py          safe read-only website checks (OWASP Top 10:2025)
+    mitigation.py          Gemini plain-language advice, validation and grounding check (FR-17)
+    runner.py              orchestrates scan -> NVD -> web -> rating -> advice
+  gui/                     guided check wizard, results (report card, action plan,
+                           business case, technical details), past checks
+tools/
+  make_samples.py          writes the three sample reports
+  evaluate_ai.py           compares AI advice with built-in advice (evaluation chapter)
+docs/
+  supervisor_meeting_changes.md   how each meeting note was addressed
+  juice_shop_testing.md           testing against OWASP Juice Shop
+  usability_test_kit.md           tasks, comprehension questions and SUS questionnaire
+tests/                     75 offline tests (NFR-12)
 ```
 
 ## Run from source
@@ -30,119 +63,80 @@ tests/test_core.py       offline unit tests (NFR-12)
 **Windows (PowerShell)**
 ```powershell
 py -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-py run_vulnscan.py
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe run_vulnscan.py
 ```
 
 **Linux**
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-python run_vulnscan.py
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python run_vulnscan.py
 ```
-On a minimal Linux install Qt may also need: `sudo apt install libxcb-cursor0`.
+On a minimal Linux install Qt may also need `sudo apt install libxcb-cursor0`.
 
-Pick the **Data source** on the New scan page: *Live scan* (Nmap + NVD + AI advice) or
-*Demo data* (sample findings, no network traffic, labelled DEMO everywhere).
+Try it first with **Practice with sample data** on the first page: no network traffic,
+clearly labelled SAMPLE DATA everywhere.
 
-## First live scan
-1. Install Nmap from https://nmap.org/download.html. On Windows tick "Add Nmap to PATH"
-   and install **Npcap** when offered. The bottom bar should then show "Nmap 7.x".
-2. Optional but recommended: set API keys (see below). Without an NVD key lookups are
-   paced at one per 6 s; without a Gemini key findings get the static fallback advice.
-3. Scan a machine in your lab (e.g. Metasploitable 2 on a host-only network) with the
-   **Service detection** profile. Quick scan has no version detection, so nothing can be
-   matched to CVEs, and the Coverage tab says so.
-4. OS detection needs admin/root: run VulnScan as administrator (Windows) or with sudo.
+## Real checks
+- **Website check:** needs no extra software. Enter `https://yoursite.com` (or
+  `localhost:3000` for a local test site). About 20 ordinary GET requests, no attacks.
+- **Device checks (Quick / Standard / Thorough):** need Nmap from
+  https://nmap.org/download.html (on Windows tick "Add Nmap to PATH" and install Npcap).
+  Web ports found by Nmap get the website checks automatically.
+- **Only check systems you own or have written permission to test.**
+- To test against OWASP Juice Shop, see `docs/juice_shop_testing.md`.
 
-How a live scan works:
-- Nmap runs as a subprocess (no shell) with `--stats-every 5s`, so progress appears live
-  and Cancel stops Nmap. Output is read from Nmap's XML, including CPE identifiers.
-- Each service with a version is looked up in NVD by **CPE first** (`virtualMatchString`).
-  If that finds nothing, a keyword search runs and those CVEs are marked lower
-  confidence (`*`). Failed requests are retried, then reported as "not assessed",
-  never as "no vulnerabilities".
-- The highest-priority findings (default 15) get Gemini advice. Busy models (HTTP 429/503)
-  are retried with backoff, then the next model in `gemini.models` is tried. Invalid or
-  failed responses fall back to a static message pointing at the NVD record, and the
-  reason is shown under the recommendation.
-- If Gemini was busy, click **Retry AI advice** on the results screen later. It re-asks
-  Gemini for the findings that only have fallback guidance, without re-scanning.
+## API keys (NFR-09)
+Keys are read from environment variables only, never from code or `config.yaml`:
+```powershell
+setx GEMINI_API_KEY "..."    # AI plain-language advice (https://aistudio.google.com/apikey)
+setx NVD_API_KEY "..."       # optional, faster CVE lookups
+```
+Open a new terminal afterwards. Without a Gemini key, built-in advice is used.
+
+## Sample reports and AI evaluation
+```bash
+python tools/make_samples.py sample_reports          # high / medium / low reports
+python tools/evaluate_ai.py --live-samples           # ask Gemini, compare with built-in
+python tools/evaluate_ai.py exported-scan.json       # or use your own exported scans
+```
 
 ## Build the executable
-
 PyInstaller can't cross-compile: build on Windows for the `.exe`, on Linux for the binary.
-
-
 ```bash
 pip install pyinstaller
 pyinstaller vulnscan.spec
 ```
-Output: `dist/VulnScan.exe` (Windows) or `dist/VulnScan` (Linux). To override settings,
-put an edited `config.yaml` next to the executable.
-
-Nmap is not bundled. Users install it from https://nmap.org/download.html (on Windows tick
-"Add Nmap to PATH"). VulnScan finds it via `nmap.path` in the config, the PATH, or the
-default Windows install folders, and shows its status in the bottom bar.
-
-## API keys (NFR-09)
-Never put keys in code or `config.yaml`. Set environment variables instead:
-```powershell
-$env:NVD_API_KEY = "..."      # optional, faster NVD lookups
-$env:GEMINI_API_KEY = "..."   # AI mitigation (engine backend)
-```
-```bash
-export NVD_API_KEY=...; export GEMINI_API_KEY=...
-```
-
-To keep keys set permanently on Windows: `setx GEMINI_API_KEY "..."` (then open a new
-terminal). Get keys from https://nvd.nist.gov/developers/request-an-api-key and
-https://aistudio.google.com/apikey.
+Output: `dist/VulnScan.exe` or `dist/VulnScan`. Put an edited `config.yaml` next to the
+executable to override settings. Nmap is not bundled.
 
 ## Tests
 ```bash
 python -m unittest discover -s tests -v
 ```
-48 offline tests. The engine tests use a fake `nmap` executable and recorded-style NVD and
-Gemini responses, so they need no network (NFR-12). The fake-Nmap tests are skipped on
-Windows; run them on Linux or WSL.
+70 offline tests: input parsing, OWASP rating, ROSI maths, samples, reports, Nmap
+handling (fake `nmap`), NVD and Gemini (recorded responses), and web checks against two
+local test websites (a Juice-Shop-like bad site and a well-configured "soft 404" site, to
+prove there are no false alarms). Fake-Nmap tests are skipped on Windows.
 
-## Changes from the original ai-mitigation branch
-| Old module | Replaced by | Why |
-|---|---|---|
-| `nmap_scanner.py` (python-nmap `scan()`) | `engine/nmap_scanner.py` | Blocking call gave no progress and couldn't be cancelled; now subprocess + XML |
-| `nmap_parser.py` | `parse_xml()` | Also keeps CPEs, OS match, NSE output, detection method |
-| `nvd_client.py` | `engine/nvd_client.py` | Keyword-only, no timeout/pacing, errors returned as `[]` (FR-08/11/12, NFR-03) |
-| `risk_engine.py` | `pipeline.contextual_risk` | Old version added confidence into the score; IR 2.3.4 / FR-15 keep it separate |
-| `asset_context.py` | `validation.clean_context` | Stored "yes"/"no" strings where booleans were expected (bool/str bug) |
-| `mitigation_engine.py` (stub) | `engine/mitigation.py` | Real Gemini call with validation and fallback (IR 2.3.5) |
-
-Note for the report: IR Table 3 lists python-nmap. Scanning now calls the Nmap binary
-directly and parses its XML with the standard library, so the GUI can show live progress
-and cancel scans. Worth a sentence in the implementation chapter.
-
-## How the GUI meets the IR requirements
-| Requirement | Where |
-|---|---|
-| FR-01/02 target + five scan profiles | New scan page, `config.yaml` profiles |
-| FR-07 version-appropriate severity bands | `pipeline.severity_from_cvss`, CVSS column shows version |
-| FR-09 keyword matches flagged lower confidence | Confidence column marked `*` |
-| FR-10/20, NFR-06 coverage, not-assessed services | Coverage tab + incomplete-assessment banner |
-| FR-13 asset context incl. business function | New scan page |
-| FR-14/15 confidence shown separately from risk | Separate Risk and Confidence columns |
-| FR-16 priority bands, ordered | Table sorted by priority, then risk |
-| FR-18 graphical interface | PySide6 GUI |
-| FR-19 PDF and HTML export | Export buttons (ReportLab PDF, HTML, JSON) |
-| NFR-04 severity, confidence, recommendation visible | All in the main table row |
-| NFR-08 Windows + Linux, Nmap path per platform | `config.find_nmap`, status bar |
-| NFR-10 sensitivity stated in the interface | Notice above the table, CONFIDENTIAL on reports |
-| NFR-11 externally configurable | `config.yaml` |
-| NFR-12 testable offline | `tests/test_core.py` |
+## How risk is rated (summary)
+- **Likelihood** (average of 8 OWASP factors): skill needed, attacker motive, access needed,
+  who could attack, ease of discovery, ease of exploit, awareness, chance of being noticed.
+- **Impact**: technical (confidentiality, integrity, availability, accountability) and
+  business (financial, reputation, compliance/PDPA, privacy), combined by geometric mean.
+- **Severity**: OWASP matrix -> Critical / High / Medium / Low / Note -> urgency
+  (Fix now / this week / this month / plan / good to know) -> A-F grade.
+- **Business case** (ENISA ALE as a share of one serious incident): risk = chance of an
+  attack (UK Cyber Security Breaches Survey 2025/26, by business size) x chance the weakness
+  is used (FIRST EPSS, or OWASP ease of exploit / 9) x impact share (OWASP impact / 9).
+  Optional ringgit view: ROSI = (ALE - fix cost) / fix cost. Every source is listed in
+  `docs/business_case_sources.md` and printed in every report.
+- **Learning mode**: impact = technical impact only (as OWASP advises when business
+  information is unknown); no business questions or money figures.
 
 ## Security notes
-- Targets are validated (`ipaddress` + strict hostname regex) and Nmap arguments only
-  come from config profiles, so user input can't inject Nmap flags.
-- Scans need an explicit authorisation tick each time.
-- Scan output is HTML-escaped wherever it is rendered (detail panel, HTML report, PDF).
+- Targets are validated; Nmap arguments only come from config, so input can't inject flags.
+- Web checks are read-only GET requests with a request budget and polite delay.
+- A permission tick is required before every check.
+- Scan output is HTML-escaped wherever displayed; AI output is schema-validated.
 - History stays in a local SQLite file in the user's app-data folder.

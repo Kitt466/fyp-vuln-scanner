@@ -100,6 +100,10 @@ def parse_vulnerabilities(payload, method):
             "published": (cve.get("published") or "")[:10],
             "match_method": method,
             "nvd_references": refs,
+            # CISA Known Exploited Vulnerabilities (NVD includes these fields)
+            "kev": bool(cve.get("cisaExploitAdd")),
+            "kev_added": cve.get("cisaExploitAdd", ""),
+            "kev_action": cve.get("cisaRequiredAction", ""),
         })
     cves.sort(key=lambda c: c["cvss"], reverse=True)
     return cves

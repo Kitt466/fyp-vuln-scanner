@@ -1,6 +1,7 @@
 """Offline tests for the live engine: Nmap parsing and process handling, NVD
 correlation, and Gemini validation (NFR-12: no network access needed).
 Run from the project root:  python -m unittest discover -s tests -v"""
+import json
 import os
 import stat
 import sys
@@ -190,11 +191,25 @@ class MitigationTests(unittest.TestCase):
                "version": "2.3.4", "port": 21, "protocol": "tcp"}
 
     def test_validation(self):
-        self.assertEqual(mit.validate('{"summary": "Do X", "steps": ["a", " ", "b"]}'),
-                         {"summary": "Do X", "steps": ["a", "b"]})
-        for bad in ["not json", "[]", '{"summary": "", "steps": ["a"]}',
-                    '{"summary": "x", "steps": []}', '{"summary": "x"}', None]:
-            self.assertIsNone(mit.validate(bad), bad)
+        good = fakes.full_advice("Do X", ["a", " ", "b"])
+        out, reason = mit.validate(json.dumps(good))
+        self.assertIsNone(reason)
+        self.assertEqual((out["summary"], out["steps"]), ("Do X", ["a", "b"]))
+        bad_cases = ["not json", "[]", json.dumps({**good, "summary": ""}),
+                     json.dumps({**good, "steps": []}), json.dumps({**good, "effort": "weeks"}),
+                     json.dumps({**good, "who": "anyone"}),
+                     json.dumps({k: v for k, v in good.items() if k != "plain_title"}), None]
+        for bad in bad_cases:
+            self.assertIsNone(mit.validate(bad)[0], bad)
+
+    def test_grounding_rejects_invented_versions(self):          # hallucination check
+        record = mit.build_record(self.FINDING, CTX)
+        ok = fakes.full_advice("Update vsftpd 2.3.4 now.", ["Remove version 2.3.4"])
+        self.assertIsNone(mit.validate(json.dumps(ok), record)[1])
+        bad = fakes.full_advice("Upgrade to vsftpd 3.0.5.", ["Install 3.0.5"])
+        out, reason = mit.validate(json.dumps(bad), record)
+        self.assertIsNone(out)
+        self.assertIn("3.0.5", reason)
 
     def gen(self, responses, key="k"):
         cfg = {**load_config()["gemini"], "api_key": key}
@@ -203,26 +218,28 @@ class MitigationTests(unittest.TestCase):
 
     def test_valid_response_used_and_prompt_is_structured(self):
         g = self.gen([fakes.FakeResponse(200, fakes.gemini_reply(
-            {"summary": "Replace vsftpd.", "steps": ["Upgrade", "Block 6200"]}))])
+            fakes.full_advice("Replace vsftpd.", ["Upgrade", "Block 6200"])))])
         out = g.generate(self.FINDING, CTX, no_wait)
         self.assertEqual(out["steps"], ["Upgrade", "Block 6200"])
+        self.assertEqual(out["plain_title"], "Your program needs an update")
         body = self.session.bodies[0]
         self.assertEqual(body["generationConfig"]["responseMimeType"], "application/json")
         prompt = body["contents"][0]["parts"][0]["text"]
         self.assertIn("CVE-2011-2523", prompt)
-        self.assertIn('"internet_facing": true', prompt)
+        self.assertIn('"reachable_from_internet": true', prompt)
+        self.assertIn("plain_title", json.dumps(body["generationConfig"]["responseSchema"]))
 
     def test_invalid_or_failed_response_falls_back(self):
         g = self.gen([fakes.FakeResponse(200, fakes.gemini_reply("I think you should...")),
                       fakes.FakeResponse(422, text="oops")])
         self.assertIsNone(g.generate(self.FINDING, CTX, no_wait))
-        self.assertEqual(g.last_error, "response failed validation")
+        self.assertTrue(g.last_error.startswith("response rejected"))
         self.assertIsNone(g.generate(self.FINDING, CTX, no_wait))
         self.assertTrue(g.last_error.startswith("HTTP 422"))
 
     def test_busy_model_retried_then_next_model(self):          # HTTP 503 high demand
         busy = lambda: fakes.FakeResponse(503, {"error": {"message": "high demand"}})
-        ok = fakes.FakeResponse(200, fakes.gemini_reply({"summary": "Fix.", "steps": ["Do it"]}))
+        ok = fakes.FakeResponse(200, fakes.gemini_reply(fakes.full_advice("Fix.")))
         g = self.gen([busy(), busy(), busy(), ok])
         g.models = ["big", "lite"]
         waits = []
@@ -236,7 +253,7 @@ class MitigationTests(unittest.TestCase):
         g.models = ["only"]
         g.backoff = []
         self.assertIsNone(g.generate(self.FINDING, CTX, no_wait))
-        self.assertIn("Retry AI advice", g.last_error)
+        self.assertIn("Ask AI again", g.last_error)
         self.assertFalse(g.stopped)
         self.assertIsNone(g.generate(self.FINDING, CTX, no_wait))
         self.assertTrue(g.stopped)             # second busy finding: stop for this scan
@@ -247,7 +264,7 @@ class MitigationTests(unittest.TestCase):
     def test_retired_model_falls_through_to_next(self):
         retired = fakes.FakeResponse(404, {"error": {"message":
                                      "This model models/gemini-2.5-flash is no longer available."}})
-        ok = fakes.FakeResponse(200, fakes.gemini_reply({"summary": "Patch it.", "steps": ["Upgrade"]}))
+        ok = fakes.FakeResponse(200, fakes.gemini_reply(fakes.full_advice("Patch it.")))
         g = self.gen([retired, ok])
         g.models = ["gemini-2.5-flash", "gemini-3.8-flash"]
         self.assertEqual(g.generate(self.FINDING, CTX, no_wait)["summary"], "Patch it.")
@@ -283,11 +300,12 @@ class EndToEndEngineTests(unittest.TestCase):
         cfg = load_config()
         cfg["nmap"]["path"] = FAKE_NMAP
         cfg["gemini"]["api_key"] = gemini_key
+        cfg["profiles"]["nover"] = {"label": "No versions", "args": "-T4 -F"}
         os.chmod(FAKE_NMAP, os.stat(FAKE_NMAP).st_mode | stat.S_IEXEC)
         if responses is None:
             responses = [
-                fakes.FakeResponse(200, fakes.gemini_reply(
-                    {"summary": "Replace the backdoored vsftpd.", "steps": ["Upgrade", "Block 6200"]})),
+                fakes.FakeResponse(200, fakes.gemini_reply(fakes.full_advice(
+                    "Replace the backdoored vsftpd.", ["Upgrade", "Block 6200"]))),
                 fakes.FakeResponse(200, fakes.gemini_reply("not json")),
             ]
         session = fakes.RoutingSession(responses)
@@ -300,7 +318,7 @@ class EndToEndEngineTests(unittest.TestCase):
     def test_full_pipeline(self):
         result, events, session = self.run_engine()
         self.assertEqual(result["backend"], "engine")
-        cov = {c["port"]: c for c in pipeline.coverage_rows(result)}
+        cov = {c["port"]: c for c in pipeline.coverage_rows(result) if c["kind"] == "service"}
         self.assertTrue(cov[21]["assessed"])
         self.assertFalse(cov[22]["assessed"])                   # NVD 503 -> not assessed
         self.assertIn("NVD request failed", cov[22]["reason"])
@@ -328,8 +346,7 @@ class EndToEndEngineTests(unittest.TestCase):
         self.assertEqual(len(retry_targets(result)), 3)
         cfg = load_config()
         cfg["gemini"]["api_key"] = "k"
-        good = lambda: fakes.FakeResponse(200, fakes.gemini_reply(
-            {"summary": "Patch.", "steps": ["Upgrade"]}))
+        good = lambda: fakes.FakeResponse(200, fakes.gemini_reply(fakes.full_advice("Patch.")))
         session = fakes.RoutingSession([good(), good(), good()])
         with mock.patch("requests.Session", return_value=session):
             done = retry_mitigation(cfg, result, lambda *e: None, no_wait)
@@ -338,6 +355,14 @@ class EndToEndEngineTests(unittest.TestCase):
         self.assertTrue(all(f["mitigation"]["source"] == "ai"
                             for f in pipeline.flat_findings(result)))
 
+    def test_web_ports_found_by_nmap_are_checked(self):
+        result, events, _ = self.run_engine(responses=[])
+        web = {c["product"]: c for c in pipeline.coverage_rows(result) if c["kind"] == "web"}
+        self.assertIn("http://10.0.0.5/", web)                 # port 80 http
+        self.assertIn("http://10.0.0.5:8080/", web)            # port 8080 http-proxy
+        self.assertFalse(web["http://10.0.0.5/"]["assessed"])  # fake server unreachable
+        self.assertIn("did not respond", web["http://10.0.0.5/"]["reason"])
+
     def test_without_gemini_key_everything_falls_back(self):
         result, _, session = self.run_engine(gemini_key="", responses=[])
         findings = pipeline.flat_findings(result)
@@ -345,11 +370,11 @@ class EndToEndEngineTests(unittest.TestCase):
         self.assertTrue(all(f["mitigation"]["source"] == "fallback" for f in findings))
         self.assertEqual(session.gemini.bodies, [])
 
-    def test_quick_profile_reports_why_nothing_was_assessed(self):
-        result, _, session = self.run_engine(profile="quick", responses=[])
-        reasons = {c["reason"] for c in pipeline.coverage_rows(result)}
+    def test_profile_without_versions_reports_why_nothing_was_assessed(self):
+        result, _, session = self.run_engine(profile="nover", responses=[])
+        reasons = {c["reason"] for c in pipeline.coverage_rows(result) if c["kind"] == "service"}
         self.assertEqual(len(reasons), 1)
-        self.assertIn("does not detect versions", reasons.pop())
+        self.assertIn("does not detect program versions", reasons.pop())
         self.assertEqual(session.calls, [])                       # no NVD traffic
 
     def test_cancel_stops_engine(self):

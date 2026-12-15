@@ -5,18 +5,34 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLin
                                QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
-from .. import storage
+from .. import pipeline, storage
 from . import theme
 from .widgets import label
 
-STATUS_COLOR = {"done": theme.ACCENT, "running": theme.SEVERITY["MEDIUM"],
+STATUS_COLOR = {"done": theme.GOOD, "running": theme.SEVERITY["MEDIUM"],
                 "failed": theme.SEVERITY["CRITICAL"], "cancelled": theme.MUTED}
+STATUS_TEXT = {"done": "Finished", "running": "Running", "failed": "Failed",
+               "cancelled": "Cancelled"}
+
+
+def summary_of(scan, cfg):
+    """Summary with grade; older scans are re-rated on the fly."""
+    result = scan.get("result")
+    if not result:
+        return None
+    if "grade" not in result.get("summary", {}):
+        try:
+            result = pipeline.refresh(result, cfg.get("business"))
+        except Exception:
+            return result.get("summary")
+    return result["summary"]
 
 
 class HistoryPage(QWidget):
     open_requested = Signal(str)   # scan id
 
-    COLUMNS = ["Target", "Asset", "Profile", "Started", "Status", "CVEs", "Top priority"]
+    COLUMNS = ["Name", "Address", "Check type", "Checked on", "Status", "Grade",
+               "Still to do"]
 
     def __init__(self, cfg, parent=None):
         super().__init__(parent)
@@ -29,14 +45,14 @@ class HistoryPage(QWidget):
         head.addWidget(label("Scan history", "H1"))
         head.addStretch(1)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Filter by target or asset...")
+        self.search.setPlaceholderText("Search by name or address...")
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(300)
         self.search.textChanged.connect(self._apply_filter)
         head.addWidget(self.search)
         root.addLayout(head)
-        root.addWidget(label("Stored only on this computer. Double-click a scan to open it.",
-                             "Muted"))
+        root.addWidget(label("Saved only on this computer. Double-click a check to open it. "
+                             "Compare grades over time to see your progress.", "Muted"))
 
         self.table = QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
@@ -68,17 +84,19 @@ class HistoryPage(QWidget):
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(scans))
         for i, s in enumerate(scans):
-            summary = (s["result"] or {}).get("summary") if s["result"] else None
-            top = summary.get("top_finding") if summary else None
+            summary = summary_of(s, self.cfg)
+            grade = summary.get("grade") if summary else None
+            backend = (s["result"] or {}).get("backend", "") if s["result"] else ""
             values = [
-                s["target"],
                 s["context"].get("asset_name") or "-",
+                s["target"],
                 self.cfg["profiles"].get(s["profile"], {}).get("label", s["profile"])
-                + (" (demo)" if (s["result"] or {}).get("backend") == "demo" else ""),
+                + (" (sample)" if backend.startswith("demo") else ""),
                 s["created_at"].replace("T", " "),
-                s["status"],
-                str(summary["cves"]) if summary else "-",
-                top["priority"] if top else "-",
+                STATUS_TEXT.get(s["status"], s["status"]),
+                grade["grade"] if grade else "-",
+                (f"{summary.get('open_findings', summary.get('findings', 0))} of "
+                 f"{summary.get('findings', 0)}") if summary else "-",
             ]
             for j, v in enumerate(values):
                 item = QTableWidgetItem(v)
@@ -86,8 +104,11 @@ class HistoryPage(QWidget):
                     item.setData(Qt.UserRole, s["id"])
                 if j == 4:
                     item.setForeground(QColor(STATUS_COLOR.get(s["status"], theme.INK)))
-                if j == 6 and top:
-                    item.setForeground(QColor(theme.PRIORITY.get(top["priority"], theme.INK)))
+                if j == 5 and grade:
+                    item.setForeground(QColor(grade["colour"]))
+                    f = item.font()
+                    f.setBold(True)
+                    item.setFont(f)
                 self.table.setItem(i, j, item)
         self.table.resizeColumnsToContents()
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)

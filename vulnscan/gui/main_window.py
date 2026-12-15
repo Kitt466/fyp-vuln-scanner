@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QListWidget, QMainWindow,
                                QMessageBox, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import __version__, storage
+from .. import __version__, pipeline, storage
 from ..config import find_nmap, load_config, nmap_version
 from . import theme
 from .history import HistoryPage
@@ -46,6 +46,7 @@ class MainWindow(QMainWindow):
         self.nav.setObjectName("NavList")
         self.nav.addItems(["New scan", "Current scan", "History"])
         self.nav.setCursor(Qt.PointingHandCursor)
+        self.nav.setFocusPolicy(Qt.NoFocus)
         side_lay.addWidget(self.nav, 1)
         self.pill = label("", "ModePill")
         self.pill.setAlignment(Qt.AlignCenter)
@@ -68,6 +69,7 @@ class MainWindow(QMainWindow):
         self._set_mode_pill(self.new_page.backend.currentData())
         self.scan_page.cancel_requested.connect(self.cancel_scan)
         self.scan_page.retry_requested.connect(self.retry_advice)
+        self.scan_page.fixed_toggled.connect(self.set_fixed)
         self.scan_page.new_scan_requested.connect(lambda: self.nav.setCurrentRow(PAGE_NEW))
         self.scan_page.status_message.connect(lambda m: self.statusBar().showMessage(m, 8000))
         self.history_page.open_requested.connect(self.open_scan)
@@ -76,19 +78,19 @@ class MainWindow(QMainWindow):
         self.nav.setCurrentRow(PAGE_NEW)
 
     def _set_mode_pill(self, backend):
-        demo = backend == "demo"
+        demo = str(backend).startswith("demo")
         color = theme.SEVERITY["MEDIUM"] if demo else theme.ACCENT
         self.pill.setText("DEMO DATA" if demo else "LIVE SCAN")
         self.pill.setStyleSheet(f"color: {color}; border: 1px solid {color};")
-        self.pill.setToolTip("Sample data, no network traffic." if demo
-                             else "Real Nmap, NVD and AI mitigation.")
+        self.pill.setToolTip("Made-up example data, nothing on your network is touched."
+                             if demo else "Checks the real system you enter.")
 
     def _build_status_bar(self):
         sb = self.statusBar()
         nmap = find_nmap(self.cfg)
         version = nmap_version(nmap) if nmap else None
         nmap_lbl = label(f"Nmap {version}" if version else
-                         "Nmap NOT FOUND (needed for live scans)")
+                         "Nmap NOT FOUND (only needed for device scans)")
         nmap_lbl.setToolTip(nmap or "Install from nmap.org or set nmap.path in config.yaml")
         if not version:
             nmap_lbl.setStyleSheet(f"color: {theme.SEVERITY['HIGH']};")
@@ -96,7 +98,7 @@ class MainWindow(QMainWindow):
         keys = [
             "NVD key set" if self.cfg["nvd"].get("api_key") else "No NVD key (slower lookups)",
             "Gemini key set" if self.cfg["gemini"].get("api_key")
-            else "No Gemini key (fallback advice)",
+            else "No Gemini key (built-in advice)",
         ]
         sb.addPermanentWidget(label(" | ".join(keys)))
         sb.addPermanentWidget(label(f"v{__version__}"))
@@ -111,11 +113,12 @@ class MainWindow(QMainWindow):
     def start_scan(self, target, profile, context, backend):
         if self.worker is not None:
             return
-        if backend == "engine" and not find_nmap(self.cfg):
+        web_only = self.cfg["profiles"].get(profile, {}).get("web_only")
+        if backend == "engine" and not web_only and not find_nmap(self.cfg):
             QMessageBox.warning(self, "Nmap not found",
-                                "VulnScan needs Nmap for real scans.\n\nInstall it from "
-                                "https://nmap.org/download.html (on Windows tick 'Add to PATH'),"
-                                " or set nmap.path in config.yaml.")
+                                "This check type needs the free Nmap program.\n\nInstall it "
+                                "from https://nmap.org/download.html (on Windows tick 'Add Nmap "
+                                "to PATH'), or choose 'Website check', which works without it.")
             return
         scan_id = uuid.uuid4().hex[:12]
         storage.create(scan_id, target, profile, context)
@@ -202,8 +205,22 @@ class MainWindow(QMainWindow):
             return
         scan = storage.get(scan_id)
         if scan:
+            result = scan.get("result")
+            if result and "grade" not in result.get("summary", {}):
+                scan["result"] = pipeline.refresh(result, self.cfg.get("business"))
+                storage.update_result(scan_id, scan["result"])
             self.scan_page.show_scan(scan)
             self.nav.setCurrentRow(PAGE_SCAN)
+
+    def set_fixed(self, uid, fixed):
+        """Tick box on the action plan: save the 'done' state and update totals."""
+        scan = self.scan_page.scan
+        if not scan or not scan.get("result"):
+            return
+        if pipeline.set_fixed(scan["result"], uid, fixed):
+            scan["result"] = pipeline.refresh(scan["result"], self.cfg.get("business"))
+            storage.update_result(scan["id"], scan["result"])
+            self.scan_page.refresh_after_fix(scan)
 
     def closeEvent(self, event):
         if self.worker is not None:

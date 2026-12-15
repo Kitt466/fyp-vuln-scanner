@@ -16,19 +16,32 @@ DEFAULTS = {
     "backend": "engine",
     "nmap": {"path": ""},
     "profiles": {
-        "quick": {"label": "Quick", "description": "Top 100 TCP ports",
-                  "args": "-T4 -F"},
-        "service": {"label": "Service detection",
-                    "description": "Top 1000 TCP ports with version detection",
+        "web": {"label": "Website check",
+                "description": "Checks a website's security settings (HTTPS, security "
+                               "headers, exposed files). About 1 minute. No port scan, so "
+                               "it is safe for sites hosted by someone else.",
+                "web_only": True, "args": ""},
+        "quick": {"label": "Quick check",
+                  "description": "The 100 most common services, with program versions. "
+                                 "About 2 minutes.",
+                  "args": "-sV --version-light -T4 -F"},
+        "service": {"label": "Standard check (recommended)",
+                    "description": "The 1,000 most common services, with program "
+                                   "versions. About 5-10 minutes.",
                     "args": "-sV -T4 --top-ports 1000"},
-        "os": {"label": "OS detection",
-               "description": "Service detection plus OS fingerprinting",
-               "args": "-sV -O -T4 --top-ports 1000", "requires_admin": True},
-        "vuln": {"label": "Vulnerability script",
-                 "description": "Service detection plus vuln NSE scripts",
-                 "args": "-sV --script vuln -T4 --top-ports 1000"},
-        "full": {"label": "Full scan", "description": "All 65535 TCP ports",
+        "full": {"label": "Thorough check",
+                 "description": "Every possible service (all 65,535 ports). Can take 30 "
+                                "minutes or more.",
                  "args": "-sV -T4 -p-"},
+        "os": {"label": "Advanced: also identify the operating system",
+               "description": "Standard check plus operating-system detection. Needs "
+                              "administrator rights.",
+               "args": "-sV -O -T4 --top-ports 1000", "requires_admin": True,
+               "advanced": True},
+        "vuln": {"label": "Advanced: Nmap vulnerability scripts",
+                 "description": "Standard check plus Nmap's vuln scripts (slower, more "
+                                "intrusive).",
+                 "args": "-sV --script vuln -T4 --top-ports 1000", "advanced": True},
     },
     "default_profile": "service",
     "nvd": {
@@ -45,6 +58,9 @@ DEFAULTS = {
                "delay_seconds": 6.5, "max_findings": 15,
                "retry_backoff_seconds": [8, 20]},
     "limits": {"max_addresses": 256},
+    "web": {"timeout_seconds": 10, "request_delay_seconds": 0.2, "max_requests": 40,
+            "max_endpoints": 8},
+    "business": {},   # overrides for risk.BUSINESS_DEFAULTS (see config.yaml)
 }
 
 
@@ -120,6 +136,8 @@ def load_config() -> dict:
 
     if cfg.get("default_profile") not in cfg["profiles"]:
         cfg["default_profile"] = next(iter(cfg["profiles"]))
+    from .risk import BUSINESS_DEFAULTS
+    cfg["business"] = _merge(copy.deepcopy(BUSINESS_DEFAULTS), cfg.get("business") or {})
     return cfg
 
 

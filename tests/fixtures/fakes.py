@@ -55,8 +55,11 @@ class FakeNVDSession:
         self.headers = {}
         self.calls = []
 
-    def get(self, url, params=None, timeout=None):
-        assert timeout, "every NVD request must set a timeout (NFR-03)"
+    def get(self, url, params=None, timeout=None, **kwargs):
+        assert timeout, "every request must set a timeout (NFR-03)"
+        if params is None:                     # a web check, not an NVD query
+            import requests
+            raise requests.ConnectionError("no web server in this test")
         self.calls.append(dict(params))
         cpe = params.get("virtualMatchString", "")
         kw = params.get("keywordSearch", "")
@@ -69,6 +72,15 @@ class FakeNVDSession:
         if kw.startswith("Apache httpd"):
             return FakeResponse(200, APACHE_KEYWORD)
         return FakeResponse(200, page())
+
+
+def full_advice(summary="Fix it.", steps=("Do it",), **extra):
+    """A complete, valid AI answer in the plain-language schema."""
+    return {"plain_title": extra.get("plain_title", "Your program needs an update"),
+            "what_it_means": extra.get("what_it_means", "It has a known flaw."),
+            "business_impact": extra.get("business_impact", "Customer data could leak."),
+            "summary": summary, "steps": list(steps),
+            "effort": extra.get("effort", "hours"), "who": extra.get("who", "it")}
 
 
 def gemini_reply(obj_or_text):
