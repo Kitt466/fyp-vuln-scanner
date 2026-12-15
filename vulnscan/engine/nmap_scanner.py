@@ -140,6 +140,7 @@ def parse_xml(xml_text) -> list:
                 "version": get("version"),
                 "extrainfo": get("extrainfo"),
                 "method": get("method"),          # "probed" or "table" (guessed from port)
+                "tunnel": get("tunnel"),          # "ssl" when the service uses TLS
                 "cpe": [c.text for c in (svc.findall("cpe") if svc is not None else []) if c.text],
                 "scripts": {s.get("id"): s.get("output", "") for s in p.findall("script")},
             })

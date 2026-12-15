@@ -8,3 +8,5 @@ dist/
 VulnScan-*.pdf
 VulnScan-*.html
 VulnScan-*.json
+sample_reports/
+ai_evaluation/

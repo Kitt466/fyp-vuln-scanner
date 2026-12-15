@@ -1,40 +1,48 @@
 # VulnScan configuration (NFR-11: externally configurable, not embedded in code).
 # API keys are NOT stored here (NFR-09). Set them as environment variables:
 #   NVD_API_KEY      optional, raises the NVD rate limit
-#   GEMINI_API_KEY   required for AI-generated mitigation (engine backend)
+#   GEMINI_API_KEY   needed for AI-written plain-language advice
 
-# Default data source (can also be switched on the New scan page):
-# engine = real Nmap + NVD + AI mitigation pipeline
-# demo   = realistic sample data, no Nmap or network needed
+# Default data source (can also be chosen on the New scan page):
+#   engine      = real scan (Nmap + NVD + web checks + AI advice)
+#   demo-high / demo-medium / demo-low = sample data, no network traffic
 backend: engine
 
 nmap:
   # Leave empty to auto-detect from PATH and the default install folders.
   path: ""
 
-# FR-02: quick, service detection, OS detection, vulnerability script, full
+# Check types shown to the user. "web_only" skips the port scan.
 profiles:
+  web:
+    label: Website check
+    description: Checks a website's security settings (HTTPS, security headers, exposed
+      files). About 1 minute. No port scan, so it is safe for sites hosted by someone else.
+    web_only: true
+    args: ""
   quick:
-    label: Quick
-    description: Top 100 TCP ports, no version detection
-    args: "-T4 -F"
+    label: Quick check
+    description: The 100 most common services, with program versions. About 2 minutes.
+    args: "-sV --version-light -T4 -F"
   service:
-    label: Service detection
-    description: Top 1000 TCP ports with service and version detection
+    label: Standard check (recommended)
+    description: The 1,000 most common services, with program versions. About 5-10 minutes.
     args: "-sV -T4 --top-ports 1000"
+  full:
+    label: Thorough check
+    description: Every possible service (all 65,535 ports). Can take 30 minutes or more.
+    args: "-sV -T4 -p-"
   os:
-    label: OS detection
-    description: Service detection plus operating system fingerprinting
+    label: "Advanced: also identify the operating system"
+    description: Standard check plus operating-system detection. Needs administrator rights.
     args: "-sV -O -T4 --top-ports 1000"
     requires_admin: true
+    advanced: true
   vuln:
-    label: Vulnerability script
-    description: Service detection plus Nmap's vuln NSE scripts
+    label: "Advanced: Nmap vulnerability scripts"
+    description: Standard check plus Nmap's vuln scripts (slower, more intrusive).
     args: "-sV --script vuln -T4 --top-ports 1000"
-  full:
-    label: Full scan
-    description: All 65535 TCP ports with service and version detection (slow)
-    args: "-sV -T4 -p-"
+    advanced: true
 
 default_profile: service
 
@@ -47,14 +55,51 @@ nvd:
   max_cves_per_service: 20     # highest-CVSS CVEs kept per service
   retries: 2                   # retries on timeouts / HTTP 403, 429, 5xx
 
+# Read-only website checks (GET requests only, no attack payloads).
+web:
+  timeout_seconds: 10
+  request_delay_seconds: 0.2   # polite pause between requests
+  max_requests: 40             # per website
+  max_endpoints: 8             # websites checked per scan (incl. web ports Nmap finds)
+
 gemini:
   # Tried in order; a model the API reports as unavailable is skipped.
-  # (gemini-2.5-flash is restricted to accounts that used it before.)
   models: ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]
   timeout_seconds: 30
   delay_seconds: 6.5           # free tier allows about 10 requests per minute
   retry_backoff_seconds: [8, 20]   # waits before retrying a busy (429/503) model
   max_findings: 15             # AI advice for the top-priority findings only
+
+# Business case (ENISA ROSI method). Every number is published data, the owner's own
+# answer, or a definition. Full references: docs/business_case_sources.md
+business:
+  currency: RM
+  # Results are shown as percentages, so no private figures are needed. An owner may
+  # optionally enter the cost of one serious incident in the app to also see ringgit and
+  # ROSI. 0 = not given.
+  incident_cost: 0
+  # Yearly chance of identifying a breach or attack, by business size.
+  # UK DSIT Cyber Security Breaches Survey 2025/26 (published 30 April 2026).
+  base_rate:
+    micro: 0.42    # 1-9 employees
+    small: 0.46    # 10-49 employees
+    medium: 0.65   # 50-249 employees
+    large: 0.69    # 250+ employees
+  # Cost of one hour of IT work: DOSM Salaries & Wages Survey Report 2025, median
+  # monthly salary of "Technicians and associate professionals" RM 3,852, divided by
+  # 195 hours a month (45-hour week under the Employment Act 1955 as amended 2022).
+  hourly_rate: 19.75
+  # Fix effort categories, counted at their upper limit (a 9-hour working day = 45/5).
+  effort_hours: {minutes: 1, hours: 9, days: 27}
+  # Minutes a person needs to do the same check by hand. Measure this yourself
+  # (docs/manual_baseline.md) and fill it in; until then the report shows only the
+  # measured VulnScan time.
+  manual_baseline:
+    minutes_per_host: null
+    minutes_per_service: null
+    minutes_per_finding: null
+    report_minutes: null
+    measured_by: ""
 
 limits:
   max_addresses: 256           # largest CIDR range accepted (/24)
