@@ -7,6 +7,8 @@ import stat
 import sys
 import threading
 import unittest
+
+import requests
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -362,6 +364,47 @@ class EndToEndEngineTests(unittest.TestCase):
         self.assertIn("http://10.0.0.5:8080/", web)            # port 8080 http-proxy
         self.assertFalse(web["http://10.0.0.5/"]["assessed"])  # fake server unreachable
         self.assertIn("did not respond", web["http://10.0.0.5/"]["reason"])
+
+    def test_unidentified_port_that_speaks_http_is_checked(self):     # FR-12
+        """Nmap reports a Node.js app on an odd port as e.g. "ppp?" (method=table,
+        no product). One GET shows it is a web server, so it gets website checks."""
+        from vulnscan.engine import runner
+        hosts = [{"ip": "10.0.0.5", "ports": [
+            {"port": 3000, "protocol": "tcp", "service": "ppp", "product": "", "method": "table"},
+            {"port": 22, "protocol": "tcp", "service": "ssh", "product": "OpenSSH", "method": "probed"},
+            {"port": 25, "protocol": "tcp", "service": "smtp", "product": "", "method": "table"},
+        ]}]
+        asked = []
+
+        class Probe:
+            def get(self, url, timeout=None, **kw):
+                assert timeout, "every request must set a timeout (NFR-03)"
+                asked.append(url)
+                if ":3000/" in url:
+                    return mock.Mock(status_code=200)
+                raise requests.ConnectionError("not a web server")
+
+        t = {"kind": "host", "host": "10.0.0.5"}
+        logs = []
+        with mock.patch("requests.Session", return_value=Probe()):
+            runner._probe_unidentified(load_config(), t, hosts, lambda *e: logs.append(e[2]))
+        self.assertEqual(hosts[0]["ports"][0].get("web_probe"), "http")
+        self.assertNotIn("web_probe", hosts[0]["ports"][2])
+        self.assertFalse(any(":22/" in u for u in asked))          # identified ports untouched
+        self.assertTrue(any("3000" in m and "HTTP" in m for m in logs))
+        urls = [u for u, _ in runner._web_targets(t, hosts, 8)]
+        self.assertEqual(urls, ["http://10.0.0.5:3000/"])
+
+    def test_probe_can_be_turned_off(self):
+        from vulnscan.engine import runner
+        cfg = load_config()
+        cfg["web"]["max_probes"] = 0
+        hosts = [{"ip": "10.0.0.5", "ports": [
+            {"port": 3000, "protocol": "tcp", "service": "ppp", "product": "", "method": "table"}]}]
+        with mock.patch("requests.Session", side_effect=AssertionError("no traffic")):
+            runner._probe_unidentified(cfg, {"kind": "host", "host": "10.0.0.5"}, hosts,
+                                       lambda *e: None)
+        self.assertNotIn("web_probe", hosts[0]["ports"][0])
 
     def test_without_gemini_key_everything_falls_back(self):
         result, _, session = self.run_engine(gemini_key="", responses=[])

@@ -153,6 +153,7 @@ class WebCheckTests(unittest.TestCase):
     def test_website_check_through_pipeline(self):
         cfg = load_config()
         cfg["web"]["request_delay_seconds"] = 0
+        cfg["gemini"]["api_key"] = ""            # hermetic even if the developer has a key set
         ctx = clean_context({"exposure": "yes", "customer_facing": "yes",
                              "personal_records": "hundreds", "business_harm": "noticeably"})
         started = time.time()

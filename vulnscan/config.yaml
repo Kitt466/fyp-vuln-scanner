@@ -61,6 +61,8 @@ web:
   request_delay_seconds: 0.2   # polite pause between requests
   max_requests: 40             # per website
   max_endpoints: 8             # websites checked per scan (incl. web ports Nmap finds)
+  max_probes: 8                # unidentified ports asked once whether they speak HTTP
+  probe_timeout_seconds: 3
 
 gemini:
   # Tried in order; a model the API reports as unavailable is skipped.
