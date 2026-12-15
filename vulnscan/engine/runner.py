@@ -6,6 +6,9 @@ it is marked as not assessed with the reason, and the scan continues.
 """
 import socket
 
+import requests
+import urllib3
+
 from .. import risk
 from ..config import find_nmap
 from ..validation import parse_target
@@ -13,7 +16,7 @@ from . import mitigation as mit
 from .nmap_scanner import DISCOVERED_RE, PROGRESS_RE, detects_versions, run_scan
 from .epss_client import fetch_epss
 from .nvd_client import NVDClient
-from .web_checks import CATALOGUE, WebChecker
+from .web_checks import CATALOGUE, USER_AGENT, WebChecker
 
 NVD_LINK = "https://nvd.nist.gov/vuln/detail/{}"
 WEB_SERVICES = {"http", "https", "http-proxy", "http-alt", "https-alt", "ssl/http",
@@ -163,6 +166,59 @@ def _epss_phase(cfg, hosts, report):
         report("cve", 66, f"EPSS scores found for {len(data)} of {len(cves)} CVE(s)")
 
 
+def _unidentified(port):
+    """A port Nmap could not fingerprint: its name was only guessed from the port
+    table (shown as e.g. "ppp?") and no product was recognised."""
+    svc = (port.get("service") or "").lower()
+    if svc in WEB_SERVICES or svc.startswith("http"):
+        return False
+    return port.get("method") != "probed" and not port.get("product")
+
+
+def _speaks_http(session, name, port, timeout):
+    """One read-only GET / to see whether an unidentified port is a web server.
+    Returns "http", "https" or None. The body is not downloaded."""
+    for scheme in ("http", "https"):
+        try:
+            resp = session.get(f"{scheme}://{name}:{port}/", timeout=timeout,
+                               allow_redirects=False, verify=False, stream=True,
+                               headers={"User-Agent": USER_AGENT})
+            resp.close()
+            return scheme
+        except requests.exceptions.Timeout:
+            return None          # silent service: don't wait again for HTTPS
+        except requests.RequestException:
+            continue
+    return None
+
+
+def _probe_unidentified(cfg, t, hosts, report):
+    """FR-12: Nmap may not recognise a web server on an unusual port (e.g. a Node.js
+    app on 3000 is reported as "ppp?"). Ask each such port once whether it speaks
+    HTTP, so it still gets the website checks."""
+    wcfg = cfg.get("web", {})
+    limit = int(wcfg.get("max_probes", 8))
+    timeout = float(wcfg.get("probe_timeout_seconds", 3))
+    if limit <= 0:
+        return
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    probed = 0
+    session = requests.Session()
+    for host in hosts:
+        name = t["host"] if t["kind"] in ("url", "host") else host["ip"]
+        if ":" in name:
+            name = f"[{name}]"
+        for port in host["ports"]:
+            if probed >= limit or not _unidentified(port):
+                continue
+            probed += 1
+            scheme = _speaks_http(session, name, port["port"], timeout)
+            if scheme:
+                port["web_probe"] = scheme
+                report("web", 64, f"{port['port']}/{port.get('protocol', 'tcp')} was not identified "
+                                  f"by Nmap but answers {scheme.upper()}: checking it as a website")
+
+
 def _web_targets(t, hosts, limit):
     urls = []
     if t["kind"] == "url":
@@ -175,9 +231,11 @@ def _web_targets(t, hosts, limit):
             name = f"[{name}]"
         for port in host["ports"]:
             svc = (port.get("service") or "").lower()
-            if svc not in WEB_SERVICES and not svc.startswith("http"):
+            probe = port.get("web_probe")
+            if svc not in WEB_SERVICES and not svc.startswith("http") and not probe:
                 continue
-            tls = port.get("tunnel") == "ssl" or "https" in svc or port["port"] in (443, 8443)
+            tls = (port.get("tunnel") == "ssl" or "https" in svc or port["port"] in (443, 8443)
+                   or probe == "https")
             scheme = "https" if tls else "http"
             default = 443 if tls else 80
             url = f"{scheme}://{name}{'' if port['port'] == default else ':' + str(port['port'])}/"
@@ -194,6 +252,7 @@ def _web_targets(t, hosts, limit):
 
 def _web_phase(cfg, t, hosts, report, wait):
     wcfg = cfg.get("web", {})
+    _probe_unidentified(cfg, t, hosts, report)
     targets = _web_targets(t, hosts, int(wcfg.get("max_endpoints", 8)))
     if not targets:
         return

@@ -122,6 +122,12 @@ class OwaspRatingTests(unittest.TestCase):
         self.assertEqual((g["grade"], g["note"]), ("D", ""))
         self.assertEqual(risk.overall_grade([], False)["grade"], "A")
         self.assertTrue(risk.overall_grade([], False)["note"])
+        nothing = risk.overall_grade([], False, checked=0, answered=0)
+        self.assertEqual(nothing["headline"], "We could not check this system")
+        unknown = risk.overall_grade([], False, checked=0, answered=1)  # a port answered
+        self.assertEqual(unknown["grade"], "?")
+        self.assertEqual(unknown["headline"], "We could not assess this system")
+        self.assertNotIn("Nothing answered", unknown["note"])
 
 
 # Option values printed in the OWASP Risk Rating Methodology for each factor (0 = not affected).

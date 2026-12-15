@@ -227,7 +227,8 @@ def finalise(target, profile, hosts, context, backend="engine", business_cfg=Non
         "by_priority": {p: sum(1 for f in findings if f["priority"] == p)
                         for p in PRIORITY_ORDER},
         "top_finding": findings[0] if findings else None,
-        "grade": risk.overall_grade(findings, complete, assessed + web_assessed),
+        "grade": risk.overall_grade(findings, complete, assessed + web_assessed,
+                                    open_ports + web_total),
     }
     result["scan_minutes"] = round(scan_minutes, 2)
     result["business"] = risk.business_case(

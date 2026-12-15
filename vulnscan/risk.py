@@ -292,8 +292,13 @@ def finding_key(f: dict):
     return (rank, -float(f.get("risk_score") or 0))
 
 
-def overall_grade(findings: list, complete: bool, checked: int = 1) -> dict:
+def overall_grade(findings: list, complete: bool, checked: int = 1, answered: int = 0) -> dict:
     counts = {r: sum(1 for f in findings if f.get("rating") == r) for r in RATINGS}
+    if checked == 0 and not findings and answered:
+        return {"grade": "?", "colour": "#6b7280", "headline": "We could not assess this system",
+                "worst": None, "counts": counts,
+                "note": f"{answered} service(s) answered, but we could not identify the software "
+                        "on them, so no grade can be given. See What we checked for the list."}
     if checked == 0 and not findings:
         return {"grade": "?", "colour": "#6b7280", "headline": "We could not check this system",
                 "worst": None, "counts": counts,

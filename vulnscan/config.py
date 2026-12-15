@@ -59,7 +59,7 @@ DEFAULTS = {
                "retry_backoff_seconds": [8, 20]},
     "limits": {"max_addresses": 256},
     "web": {"timeout_seconds": 10, "request_delay_seconds": 0.2, "max_requests": 40,
-            "max_endpoints": 8},
+            "max_endpoints": 8, "max_probes": 8, "probe_timeout_seconds": 3},
     "business": {},   # overrides for risk.BUSINESS_DEFAULTS (see config.yaml)
 }
 
